@@ -2,7 +2,8 @@
 /**
  * WAP_Cart_Handler Class
  *
- * Handles adding custom dimension data to cart items.
+ * Validates dimensions, stores them on cart items, applies the area price
+ * and saves the dimensions to orders.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -12,251 +13,236 @@ if ( ! defined( 'ABSPATH' ) ) {
 class WAP_Cart_Handler {
 
 	/**
+	 * Dimension field names, as submitted and as stored on cart items.
+	 *
+	 * @var string[]
+	 */
+	const FIELDS = array( 'wap_width_feet', 'wap_width_inches', 'wap_height_feet', 'wap_height_inches' );
+
+	/**
 	 * Constructor.
 	 */
 	public function __construct() {
+		add_filter( 'woocommerce_add_to_cart_validation', array( $this, 'validate_dimensions_on_add_to_cart' ), 10, 3 );
 		add_filter( 'woocommerce_add_cart_item_data', array( $this, 'save_dimensions_to_cart_item' ), 10, 3 );
 		add_action( 'woocommerce_before_calculate_totals', array( $this, 'calculate_custom_cart_price' ), 20, 1 );
 		add_filter( 'woocommerce_get_item_data', array( $this, 'display_dimensions_in_cart' ), 10, 2 );
 		add_action( 'woocommerce_checkout_create_order_line_item', array( $this, 'add_dimensions_to_order_item_meta' ), 10, 4 );
-		add_filter( 'woocommerce_add_to_cart_validation', array( $this, 'validate_dimensions_on_add_to_cart' ), 10, 3 );
 	}
 
 	/**
-     * Validate custom dimensions before adding to cart.
-     *
-     * @param bool $passed       Validation status.
-     * @param int  $product_id   Product ID.
-     * @param int  $quantity     Quantity.
-     * @return bool Validation status.
-     */
-    public function validate_dimensions_on_add_to_cart( $passed, $product_id, $quantity ) {
-        if ( ! $passed ) {
-            return false; // Another validation failed
-        }
-
-        // Check if our dimension fields are present in the POST data.
-        // This is a basic check; a more robust solution might check if the product
-        // is actually configured for area pricing (e.g., via product meta).
-        if ( ! isset( $_POST['wap_width_feet'] ) && ! isset( $_POST['wap_width_inches'] ) &&
-             ! isset( $_POST['wap_height_feet'] ) && ! isset( $_POST['wap_height_inches'] ) ) {
-            // If none of our fields are submitted, this validation doesn't apply.
-            // This could happen if the product is not an area-priced product, or fields are missing.
-            // For now, we assume if ANY field is missing, it's not an intended area-price submission
-            // unless specific logic for "this product MUST have area pricing" is added.
-            // If the fields are expected but missing, it's an issue.
-            // For this task, if they are not set, we pass through, assuming JS handled their display.
-            return $passed;
-        }
-        
-        $width_feet    = isset( $_POST['wap_width_feet'] ) ? floatval( sanitize_text_field( wp_unslash( $_POST['wap_width_feet'] ) ) ) : 0;
-        $width_inches  = isset( $_POST['wap_width_inches'] ) ? floatval( sanitize_text_field( wp_unslash( $_POST['wap_width_inches'] ) ) ) : 0;
-        $height_feet   = isset( $_POST['wap_height_feet'] ) ? floatval( sanitize_text_field( wp_unslash( $_POST['wap_height_feet'] ) ) ) : 0;
-        $height_inches = isset( $_POST['wap_height_inches'] ) ? floatval( sanitize_text_field( wp_unslash( $_POST['wap_height_inches'] ) ) ) : 0;
-
-        // Validate inches range (0 to 11.99, consistent with JS and cart save)
-        if ( $width_inches < 0 || $width_inches >= 12 ) {
-            wc_add_notice( __( 'Width inches must be between 0 and 11.99.', 'woocommerce-area-pricing' ), 'error' );
-            $passed = false;
-        }
-        if ( $height_inches < 0 || $height_inches >= 12 ) {
-            wc_add_notice( __( 'Height inches must be between 0 and 11.99.', 'woocommerce-area-pricing' ), 'error' );
-            $passed = false;
-        }
-        
-        // If inch validation failed, return now.
-        if ( ! $passed ) {
-            return false;
-        }
-
-        $total_width_inches  = ( $width_feet * 12 ) + $width_inches;
-        $total_height_inches = ( $height_feet * 12 ) + $height_inches;
-
-        // Check if both total dimensions are zero or negative (effectively zero area)
-        // We allow one dimension to be zero if the other is positive.
-        if ( $total_width_inches <= 0 && $total_height_inches <= 0 ) {
-             // This condition means user submitted 0 for all fields or negative values that sum up to <=0
-             wc_add_notice( __( 'Both width and height dimensions cannot be zero or negative. Please enter valid positive dimensions for at least one of them.', 'woocommerce-area-pricing' ), 'error' );
-             $passed = false;
-        } elseif ($total_width_inches <= 0 || $total_height_inches <= 0) {
-            // If only one dimension is zero/negative, it implies the area is zero.
-            // This might be acceptable if a product can be priced by length only, for example,
-            // but for area pricing, both should generally be positive.
-            // The JS already prompts for "positive values for width and height".
-            // Let's enforce that both must be positive if any dimension is entered.
-            // This check is if ANY dimension is entered. If all are 0, the above check catches it.
-            // If for example, width_feet=1, width_inches=0, height_feet=0, height_inches=0, then total_height_inches is 0.
-            if ( ( $width_feet > 0 || $width_inches > 0 || $height_feet > 0 || $height_inches > 0 ) && ( $total_width_inches <= 0 || $total_height_inches <= 0 ) ) {
-                 wc_add_notice( __( 'Both width and height must be positive values if dimensions are provided.', 'woocommerce-area-pricing' ), 'error' );
-                 $passed = false;
-            }
-        }
-        
-        return $passed;
-    }
-
-	/**
-     * Display custom dimensions in the cart item.
-     *
-     * @param array $item_data Default item data.
-     * @param array $cart_item Cart item data.
-     * @return array Modified item data.
-     */
-    public function display_dimensions_in_cart( $item_data, $cart_item ) {
-        if ( isset( $cart_item['wap_width_feet'] ) && isset( $cart_item['wap_width_inches'] ) &&
-             isset( $cart_item['wap_height_feet'] ) && isset( $cart_item['wap_height_inches'] ) ) {
-
-            $width_feet    = floatval( $cart_item['wap_width_feet'] );
-            $width_inches  = floatval( $cart_item['wap_width_inches'] );
-            $height_feet   = floatval( $cart_item['wap_height_feet'] );
-            $height_inches = floatval( $cart_item['wap_height_inches'] );
-
-            // Round inches for display if they are like X.00
-            $width_inches_display = ( $width_inches == intval($width_inches) ) ? intval($width_inches) : rtrim(rtrim(number_format($width_inches, 2), '0'), '.');
-            $height_inches_display = ( $height_inches == intval($height_inches) ) ? intval($height_inches) : rtrim(rtrim(number_format($height_inches, 2), '0'), '.');
-
-
-            $width_display  = sprintf( '%s ft %s in', $width_feet, $width_inches_display );
-            $height_display = sprintf( '%s ft %s in', $height_feet, $height_inches_display );
-
-            $item_data[] = array(
-                'key'     => __( 'Width', 'woocommerce-area-pricing' ),
-                'value'   => $width_display,
-                'display' => '', // WC uses this for display, value is for machine use sometimes
-            );
-            $item_data[] = array(
-                'key'     => __( 'Height', 'woocommerce-area-pricing' ),
-                'value'   => $height_display,
-                'display' => '',
-            );
-        }
-        return $item_data;
-    }
-
-    /**
-     * Add custom dimensions to order item meta.
-     *
-     * @param WC_Order_Item_Product $item          Order item object.
-     * @param string                $cart_item_key Cart item key.
-     * @param array                 $values        Cart item values.
-     * @param WC_Order              $order         Order object.
-     */
-    public function add_dimensions_to_order_item_meta( $item, $cart_item_key, $values, $order ) {
-        if ( isset( $values['wap_width_feet'] ) && isset( $values['wap_width_inches'] ) &&
-             isset( $values['wap_height_feet'] ) && isset( $values['wap_height_inches'] ) ) {
-
-            $width_feet    = floatval( $values['wap_width_feet'] );
-            $width_inches  = floatval( $values['wap_width_inches'] );
-            $height_feet   = floatval( $values['wap_height_feet'] );
-            $height_inches = floatval( $values['wap_height_inches'] );
-            
-            // Round inches for display if they are like X.00
-            $width_inches_display = ( $width_inches == intval($width_inches) ) ? intval($width_inches) : rtrim(rtrim(number_format($width_inches, 2), '0'), '.');
-            $height_inches_display = ( $height_inches == intval($height_inches) ) ? intval($height_inches) : rtrim(rtrim(number_format($height_inches, 2), '0'), '.');
-
-            $width_display  = sprintf( '%s ft %s in', $width_feet, $width_inches_display );
-            $height_display = sprintf( '%s ft %s in', $height_feet, $height_inches_display );
-
-            $item->add_meta_data( __( 'Width', 'woocommerce-area-pricing' ), $width_display );
-            $item->add_meta_data( __( 'Height', 'woocommerce-area-pricing' ), $height_display );
-            
-            // Also save raw values if needed for other calculations, hidden by default
-            // $item->add_meta_data( '_wap_width_feet', $width_feet, true );
-            // $item->add_meta_data( '_wap_width_inches', $width_inches, true );
-            // $item->add_meta_data( '_wap_height_feet', $height_feet, true );
-            // $item->add_meta_data( '_wap_height_inches', $height_inches, true );
-        }
-    }
-
-	/**
-     * Calculate and set the custom price for cart items based on dimensions.
-     *
-     * @param WC_Cart $cart_object The WooCommerce cart object.
-     */
-    public function calculate_custom_cart_price( $cart_object ) {
-        if ( is_admin() && ! defined( 'DOING_AJAX' ) ) {
-            return;
-        }
-
-        foreach ( $cart_object->get_cart() as $cart_item_key => $cart_item ) {
-            // Check if our custom dimension data exists
-            if ( isset( $cart_item['wap_width_feet'] ) && isset( $cart_item['wap_width_inches'] ) &&
-                 isset( $cart_item['wap_height_feet'] ) && isset( $cart_item['wap_height_inches'] ) ) {
-
-                $width_ft    = floatval( $cart_item['wap_width_feet'] );
-                $width_in    = floatval( $cart_item['wap_width_inches'] );
-                $height_ft   = floatval( $cart_item['wap_height_feet'] );
-                $height_in   = floatval( $cart_item['wap_height_inches'] );
-
-                $_product   = $cart_item['data'];
-                // It's crucial to get the price in a way that reflects the base price per unit area.
-                // If the product itself has a price that's already modified, this could lead to issues.
-                // For now, we assume get_price() gives the base price per sq ft.
-                // A more robust solution might involve storing the intended "base price per sq ft" in product meta.
-                $base_price = floatval( $_product->get_price('edit') ); // 'edit' context often gets the unmodified price
-
-                if ( $base_price <= 0 ) {
-                    // If base price is invalid, skip this item or log an error
-                    // Potentially remove custom data or set a notice
-                    wc_get_logger()->error( sprintf( 'Product ID %d has invalid base price for area calculation.', $_product->get_id() ), array( 'source' => 'woocommerce-area-pricing' ) );
-                    continue; 
-                }
-
-                $total_width_feet  = $width_ft + ( $width_in / 12 );
-                $total_height_feet = $height_ft + ( $height_in / 12 );
-                $square_feet       = $total_width_feet * $total_height_feet;
-
-                if ( $square_feet <= 0 ) {
-                    // If calculated area is zero or negative, skip price adjustment. 
-                    // This should ideally be caught by earlier validation.
-                    wc_get_logger()->warning( sprintf( 'Product ID %d in cart key %s has non-positive area calculated: %.2f sq ft.', $_product->get_id(), $cart_item_key, $square_feet ), array( 'source' => 'woocommerce-area-pricing' ) );
-                    continue;
-                }
-
-                $final_price = $square_feet * $base_price;
-                $cart_item['data']->set_price( $final_price );
-            }
-        }
-    }
-
-	/**
-	 * Save dimension fields to the cart item data.
+	 * Read the submitted dimensions from the request.
 	 *
-	 * @param array $cart_item_data Current cart item data.
+	 * @return array<string,float>
+	 */
+	private function get_posted_dimensions() {
+		$dimensions = array();
+		foreach ( self::FIELDS as $field ) {
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- WooCommerce add-to-cart has no nonce; values are cast to float.
+			$dimensions[ $field ] = isset( $_POST[ $field ] ) ? floatval( wp_unslash( $_POST[ $field ] ) ) : 0.0;
+		}
+		return $dimensions;
+	}
+
+	/**
+	 * Whether a cart item carries dimension data.
+	 *
+	 * @param array $item Cart item or cart item values.
+	 * @return bool
+	 */
+	private function has_dimensions( $item ) {
+		foreach ( self::FIELDS as $field ) {
+			if ( ! isset( $item[ $field ] ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Area in square feet.
+	 *
+	 * @param array $d Dimensions keyed by field name.
+	 * @return float
+	 */
+	private function get_square_feet( $d ) {
+		$width  = (float) $d['wap_width_feet'] + ( (float) $d['wap_width_inches'] / 12 );
+		$height = (float) $d['wap_height_feet'] + ( (float) $d['wap_height_inches'] / 12 );
+		return $width * $height;
+	}
+
+	/**
+	 * Format a feet + inches pair, e.g. "6 ft 6 in".
+	 *
+	 * @param float $feet   Feet.
+	 * @param float $inches Inches.
+	 * @return string
+	 */
+	private function format_length( $feet, $inches ) {
+		$trim = static function ( $n ) {
+			return rtrim( rtrim( number_format( (float) $n, 2, '.', '' ), '0' ), '.' );
+		};
+		/* translators: 1: feet, 2: inches */
+		return sprintf( __( '%1$s ft %2$s in', 'woocommerce-area-pricing' ), $trim( $feet ), $trim( $inches ) );
+	}
+
+	/**
+	 * Display rows for width, height and area.
+	 *
+	 * @param array $d Dimensions keyed by field name.
+	 * @return array<string,string> Label => value.
+	 */
+	private function get_display_rows( $d ) {
+		return array(
+			__( 'Width', 'woocommerce-area-pricing' )  => $this->format_length( $d['wap_width_feet'], $d['wap_width_inches'] ),
+			__( 'Height', 'woocommerce-area-pricing' ) => $this->format_length( $d['wap_height_feet'], $d['wap_height_inches'] ),
+			/* translators: %s: area in square feet */
+			__( 'Area', 'woocommerce-area-pricing' )   => sprintf( __( '%s sq ft', 'woocommerce-area-pricing' ), wc_format_decimal( $this->get_square_feet( $d ), 2 ) ),
+		);
+	}
+
+	/**
+	 * Validate dimensions before adding to cart.
+	 *
+	 * @param bool $passed     Validation status.
+	 * @param int  $product_id Product ID.
+	 * @param int  $quantity   Quantity.
+	 * @return bool
+	 */
+	public function validate_dimensions_on_add_to_cart( $passed, $product_id, $quantity ) {
+		if ( ! $passed || ! WAP_Product_Settings::is_enabled( $product_id ) ) {
+			return $passed;
+		}
+
+		$d = $this->get_posted_dimensions();
+
+		foreach ( $d as $value ) {
+			if ( $value < 0 ) {
+				wc_add_notice( __( 'Dimensions cannot be negative.', 'woocommerce-area-pricing' ), 'error' );
+				return false;
+			}
+		}
+
+		if ( $d['wap_width_inches'] >= 12 || $d['wap_height_inches'] >= 12 ) {
+			wc_add_notice( __( 'Inches must be between 0 and 11.99.', 'woocommerce-area-pricing' ), 'error' );
+			return false;
+		}
+
+		$width  = $d['wap_width_feet'] * 12 + $d['wap_width_inches'];
+		$height = $d['wap_height_feet'] * 12 + $d['wap_height_inches'];
+
+		if ( $width <= 0 || $height <= 0 ) {
+			wc_add_notice( __( 'Please enter a width and a height for this product.', 'woocommerce-area-pricing' ), 'error' );
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Save dimensions to the cart item.
+	 *
+	 * @param array $cart_item_data Cart item data.
 	 * @param int   $product_id     Product ID.
-	 * @param int   $variation_id   Variation ID (if any).
-	 * @return array Modified cart item data.
+	 * @param int   $variation_id   Variation ID.
+	 * @return array
 	 */
 	public function save_dimensions_to_cart_item( $cart_item_data, $product_id, $variation_id ) {
-		// Retrieve and sanitize dimension inputs from POST data
-		$width_feet    = isset( $_POST['wap_width_feet'] ) ? floatval( sanitize_text_field( wp_unslash( $_POST['wap_width_feet'] ) ) ) : 0;
-		$width_inches  = isset( $_POST['wap_width_inches'] ) ? floatval( sanitize_text_field( wp_unslash( $_POST['wap_width_inches'] ) ) ) : 0;
-		$height_feet   = isset( $_POST['wap_height_feet'] ) ? floatval( sanitize_text_field( wp_unslash( $_POST['wap_height_feet'] ) ) ) : 0;
-		$height_inches = isset( $_POST['wap_height_inches'] ) ? floatval( sanitize_text_field( wp_unslash( $_POST['wap_height_inches'] ) ) ) : 0;
-
-		// Basic validation: Ensure dimensions are non-negative.
-        // More complex validation (e.g., max values, inches < 12) should ideally be done client-side
-        // and potentially re-validated here if critical.
-		$width_feet    = max( 0, $width_feet );
-		$width_inches  = max( 0, $width_inches );
-        $width_inches  = $width_inches < 12 ? $width_inches : 11.99; // Ensure inches are less than 12
-
-		$height_feet   = max( 0, $height_feet );
-		$height_inches = max( 0, $height_inches );
-        $height_inches = $height_inches < 12 ? $height_inches : 11.99; // Ensure inches are less than 12
-
-		// Store the dimensions in the cart item data array
-		if ( $width_feet > 0 || $width_inches > 0 || $height_feet > 0 || $height_inches > 0 ) {
-			$cart_item_data['wap_width_feet']    = $width_feet;
-			$cart_item_data['wap_width_inches']  = $width_inches;
-			$cart_item_data['wap_height_feet']   = $height_feet;
-			$cart_item_data['wap_height_inches'] = $height_inches;
-
-			// Add a unique key to ensure products with different dimensions are treated as separate cart items
-			$cart_item_data['wap_unique_key'] = md5( $product_id . '_' . $variation_id . '_' . $width_feet . '_' . $width_inches . '_' . $height_feet . '_' . $height_inches );
+		if ( ! WAP_Product_Settings::is_enabled( $product_id ) ) {
+			return $cart_item_data;
 		}
-		
+
+		$d = $this->get_posted_dimensions();
+		foreach ( $d as $field => $value ) {
+			$cart_item_data[ $field ] = $value;
+		}
+
+		// Different sizes of the same product become separate cart lines.
+		$cart_item_data['wap_unique_key'] = md5( $product_id . '_' . $variation_id . '_' . implode( '_', $d ) );
+
 		return $cart_item_data;
 	}
+
+	/**
+	 * Apply the area price to cart items.
+	 *
+	 * @param WC_Cart $cart Cart object.
+	 */
+	public function calculate_custom_cart_price( $cart ) {
+		if ( is_admin() && ! wp_doing_ajax() ) {
+			return;
+		}
+
+		foreach ( $cart->get_cart() as $cart_item_key => $cart_item ) {
+			if ( ! $this->has_dimensions( $cart_item ) ) {
+				continue;
+			}
+
+			// This hook can run several times per request, and set_price() changes
+			// the cart item's product object. Read the base price from a fresh copy
+			// so the area multiplier is never applied twice.
+			$fresh      = wc_get_product( $cart_item['data']->get_id() );
+			$base_price = $fresh ? (float) $fresh->get_price( 'edit' ) : 0.0;
+
+			if ( $base_price <= 0 ) {
+				wc_get_logger()->error(
+					sprintf( 'Product ID %d has an invalid base price for area pricing.', $cart_item['data']->get_id() ),
+					array( 'source' => 'woocommerce-area-pricing' )
+				);
+				continue;
+			}
+
+			$square_feet = $this->get_square_feet( $cart_item );
+			if ( $square_feet <= 0 ) {
+				continue;
+			}
+
+			$cart_item['data']->set_price( $square_feet * $base_price );
+		}
+	}
+
+	/**
+	 * Show dimensions in the cart and checkout.
+	 *
+	 * @param array $item_data Item data rows.
+	 * @param array $cart_item Cart item.
+	 * @return array
+	 */
+	public function display_dimensions_in_cart( $item_data, $cart_item ) {
+		if ( ! $this->has_dimensions( $cart_item ) ) {
+			return $item_data;
+		}
+
+		foreach ( $this->get_display_rows( $cart_item ) as $label => $value ) {
+			$item_data[] = array(
+				'key'   => $label,
+				'value' => $value,
+			);
+		}
+
+		return $item_data;
+	}
+
+	/**
+	 * Save dimensions to the order line item.
+	 *
+	 * @param WC_Order_Item_Product $item          Order item.
+	 * @param string                $cart_item_key Cart item key.
+	 * @param array                 $values        Cart item values.
+	 * @param WC_Order              $order         Order.
+	 */
+	public function add_dimensions_to_order_item_meta( $item, $cart_item_key, $values, $order ) {
+		if ( ! $this->has_dimensions( $values ) ) {
+			return;
+		}
+
+		foreach ( $this->get_display_rows( $values ) as $label => $value ) {
+			$item->add_meta_data( $label, $value );
+		}
+
+		// Raw values, hidden from customers, for reporting or production use.
+		foreach ( self::FIELDS as $field ) {
+			$item->add_meta_data( '_' . $field, (float) $values[ $field ], true );
+		}
+	}
 }
-?>

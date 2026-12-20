@@ -1,46 +1,61 @@
 <?php
 /**
- * Plugin Name: WooCommerce Area Pricing
- * Description: Calculates product price based on area (width and height).
- * Version: 1.0.0
- * Author: Your Name
- * Author URI: Your Website
- * License: GPL-2.0+
- * License URI: http://www.gnu.org/licenses/gpl-2.0.txt
- * Text Domain: woocommerce-area-pricing
- * Domain Path: /languages
- * Requires Plugins: woocommerce
+ * Plugin Name:       WooCommerce Area Pricing
+ * Plugin URI:        https://github.com/abmwalidraihan/woocommerce-calculator
+ * Description:       Price products by area. Customers enter width and height, and the price is calculated per square foot.
+ * Version:           1.1.0
+ * Author:            Walid Raihan
+ * Author URI:        https://github.com/abmwalidraihan
+ * License:           GPL-2.0-or-later
+ * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain:       woocommerce-area-pricing
+ * Domain Path:       /languages
+ * Requires at least: 6.5
+ * Requires PHP:      7.4
+ * Requires Plugins:  woocommerce
+ * WC requires at least: 8.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Exit if accessed directly.
 }
 
+define( 'WAP_VERSION', '1.1.0' );
+define( 'WAP_PLUGIN_FILE', __FILE__ );
+define( 'WAP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
+define( 'WAP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
+
 /**
- * Check if WooCommerce is active.
+ * Declare HPOS compatibility. The plugin only uses CRUD order APIs.
  */
-if ( ! in_array( 'woocommerce/woocommerce.php', apply_filters( 'active_plugins', get_option( 'active_plugins' ) ) ) ) {
-	// WooCommerce is not active.
-	return;
-}
+add_action(
+	'before_woocommerce_init',
+	function () {
+		if ( class_exists( '\Automattic\WooCommerce\Utilities\FeaturesUtil' ) ) {
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', WAP_PLUGIN_FILE, true );
+		}
+	}
+);
 
-// Include the class file for displaying fields.
-require_once plugin_dir_path( __FILE__ ) . 'includes/class-wap-display-fields.php';
+/**
+ * Boot once all plugins are loaded, so the WooCommerce check works
+ * with single-site and network activation alike.
+ */
+add_action(
+	'plugins_loaded',
+	function () {
+		if ( ! class_exists( 'WooCommerce' ) ) {
+			return;
+		}
 
-// Instantiate the display fields class.
-new WAP_Display_Fields();
+		require_once WAP_PLUGIN_DIR . 'includes/class-wap-product-settings.php';
+		require_once WAP_PLUGIN_DIR . 'includes/class-wap-display-fields.php';
+		require_once WAP_PLUGIN_DIR . 'includes/class-wap-assets.php';
+		require_once WAP_PLUGIN_DIR . 'includes/class-wap-cart-handler.php';
 
-// Include the class file for enqueuing assets.
-require_once plugin_dir_path( __FILE__ ) . 'includes/class-wap-assets.php';
-
-// Instantiate the assets class.
-new WAP_Assets();
-
-// Include the class file for cart handling.
-require_once plugin_dir_path( __FILE__ ) . 'includes/class-wap-cart-handler.php';
-
-// Instantiate the cart handler class.
-new WAP_Cart_Handler();
-
-// Plugin main logic will go here.
-?>
+		new WAP_Product_Settings();
+		new WAP_Display_Fields();
+		new WAP_Assets();
+		new WAP_Cart_Handler();
+	}
+);
